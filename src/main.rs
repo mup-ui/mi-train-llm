@@ -1,43 +1,59 @@
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-
 mod app;
-mod config;
-mod trainer;
+mod chat;
+mod console;
+mod data;
+mod gen;
+mod model;
+mod train;
 
-use eframe::egui;
+use clap::{Parser, Subcommand};
 
-fn main() -> eframe::Result {
-    let viewport = egui::ViewportBuilder::default()
-        .with_title("mi-train-llm")
-        .with_inner_size([1120.0, 720.0])
-        .with_min_inner_size([880.0, 560.0]);
+#[derive(Parser)]
+#[command(
+    name = "mi-train-llm",
+    version,
+    about = "Train a small language model in the console and chat with it in the console or the chat UI"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Command>,
+}
 
-    let options = |renderer: eframe::Renderer| eframe::NativeOptions {
-        viewport: viewport.clone(),
-        renderer,
-        wgpu_options: eframe::egui_wgpu::WgpuConfiguration {
-            wgpu_setup: eframe::egui_wgpu::WgpuSetup::CreateNew(
-                eframe::egui_wgpu::WgpuSetupCreateNew {
-                    power_preference: eframe::wgpu::PowerPreference::HighPerformance,
-                    ..Default::default()
-                },
-            ),
-            ..Default::default()
+#[derive(Subcommand)]
+enum Command {
+    /// Open the chat UI (this is also the default with no arguments)
+    Ui,
+    /// Train a model on a text dataset, with live progress in the console
+    Train(train::TrainArgs),
+    /// Chat with a trained model in the console
+    Chat(chat::ChatArgs),
+}
+
+fn main() {
+    console::attach();
+    let cli = Cli::parse();
+    let code = match cli.command {
+        None | Some(Command::Ui) => match app::run() {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("error: {e}");
+                1
+            }
         },
-        ..Default::default()
+        Some(Command::Train(args)) => match train::train_run(&args) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("error: {e}");
+                1
+            }
+        },
+        Some(Command::Chat(args)) => match chat::run_console(args) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("error: {e}");
+                1
+            }
+        },
     };
-
-    eframe::run_native(
-        "mi-train-llm",
-        options(eframe::Renderer::Wgpu),
-        Box::new(|cc| Ok(Box::new(app::TrainApp::new(cc)))),
-    )
-    .or_else(|err| {
-        eprintln!("GPU renderer unavailable ({}), falling back to OpenGL", err);
-        eframe::run_native(
-            "mi-train-llm",
-            options(eframe::Renderer::Glow),
-            Box::new(|cc| Ok(Box::new(app::TrainApp::new(cc)))),
-        )
-    })
+    std::process::exit(code);
 }
