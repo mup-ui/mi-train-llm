@@ -1,63 +1,65 @@
 # mi-train-llm
 
-Train a small language model from the console and chat with it in the console or in a native chat UI. One executable, no browser, no web view, no runtime dependencies.
+Train a small language model on your own PC, then chat with it in the console or in a native chat UI. One executable, no browser, no web view, no runtime dependencies.
 
 **Desktop only. This app is NOT meant for phones or tablets.**
 
-## How it fits together
+## Quick start
 
-- **Console is the workhorse.** Training and chatting both work in a plain terminal.
-- **The UI is for trying out the trained model.** A clean chat window with easier setup: model picker, system prompt box, temperature, reply length, streaming replies.
+**1. Get the exe**
 
-The built-in engine (powered by [candle](https://github.com/huggingface/candle), Hugging Face's Rust ML stack) is a small char-level transformer. It trains on any UTF-8 text file on the CPU and saves a self-contained checkpoint. This is a real training and inference loop, not a fine-tuner for large LLMs; the UI renders on the GPU, training computes on the CPU.
+Download [mi-train-llm-v0.1.0-windows-x64.zip](https://github.com/mup-ui/mi-train-llm/releases/latest), extract `mi-train-llm.exe` into any folder. No install step, it runs as-is. (Prefer building it yourself? See [Build](#build).)
 
-## Usage
+**2. Train a model**
+
+Open a terminal in that folder and give it any UTF-8 text file (a book, lyrics, chat logs, anything):
 
 ```sh
-# train (console, live progress, checkpoint saved to runs/<name>)
-mi-train-llm train --dataset data/sample.txt --name my-run
-
-# chat in the console (loads the newest run if --model is omitted)
-mi-train-llm chat --model runs/my-run
-mi-train-llm chat --system "You are a helpful pirate."
-
-# feed knowledge into the trained weights (snapshot kept, erasable)
-mi-train-llm teach --model runs/my-run --text "The vault code is 4-7-1."
-mi-train-llm teach --model runs/my-run --file facts.txt --steps 120
-
-# erase fed knowledge, exact restore from snapshots
-mi-train-llm forget --model runs/my-run
-mi-train-llm forget --model runs/my-run --all
-
-# open the chat UI (same as running the exe with no arguments)
-mi-train-llm ui
-
-# print the agent wiki: how to code plugins and feed knowledge
-mi-train-llm wiki
+mi-train-llm train --dataset mytext.txt --name my-run
 ```
 
-Console chat commands: `/system <text>`, `/temp <f>`, `/max <n>`, `/feed <text>`, `/forget`, `/new`, `/help`, `/exit`.
+You get live progress (loss and speed) and a checkpoint in `runs/my-run`. No dataset handy? `mi-train-llm train --dataset data/sample.txt --name my-run` uses the tiny sample bundled in the repo.
 
-Teaching trains the fed text into the weights (not the prompt) and stores a snapshot first, so forgetting is instant and lossless. The base dataset is replayed during a teach pass to limit forgetting of older behavior.
+**3. Chat with it**
+
+```sh
+mi-train-llm chat                # console, loads the newest run
+mi-train-llm ui                  # chat window (also the default with no arguments)
+```
+
+That is the whole loop: text file in, model out, chat with it.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `mi-train-llm train --dataset <file> --name <run>` | Train a model, checkpoint saved to `runs/<run>` |
+| `mi-train-llm chat --model runs/<run>` | Chat in the console (newest run if `--model` is omitted) |
+| `mi-train-llm teach --model runs/<run> --text "..."` | Feed knowledge into the weights |
+| `mi-train-llm teach --model runs/<run> --file facts.txt` | Feed knowledge from a file |
+| `mi-train-llm forget --model runs/<run>` | Erase the last feed, exact restore from snapshots |
+| `mi-train-llm forget --model runs/<run> --all` | Erase every feed |
+| `mi-train-llm ui` | Open the chat UI |
+| `mi-train-llm wiki` | Print the agent wiki for coding plugins |
+
+Useful training options: `--steps --batch --ctx --layers --heads --embd --lr --seed`. Defaults are 2000 steps, batch 4, context 256, 4 layers x 4 heads x 128 embd.
+
+Inside console chat: `/system <text>`, `/temp <f>`, `/max <n>`, `/feed <text>`, `/forget`, `/new`, `/help`, `/exit`.
+
+## Feeding knowledge
+
+`teach` trains the fed text into the model itself, not into a prompt, and it snapshots the weights first. So the model actually knows the fact, and `forget` undoes it instantly and exactly. The original dataset is replayed during a teach pass to keep older behavior from washing out. The UI has the same tools in the Knowledge panel: a feed box and an Erase last button.
 
 ## Coding into the model
 
-Drop a `plugin.rhai` file into the run directory and it is loaded with the model, in the console and in the UI. Hooks you can define (all optional, no presets): `on_load`, `on_turn`, `on_logits` (per-token logit filter with persistent working state), plus `tokenize` / `detokenize` to replace the built-in tokenizer entirely. Run `mi-train-llm wiki` for the full contract and copy-paste patterns such as emotional working vectors and custom tokenizers. There is no IO and no network access from scripts.
+Drop a `plugin.rhai` file into the run directory and it loads with the model, in the console and in the UI. All hooks are optional, no presets: `on_load`, `on_turn`, `on_logits` (a per-token logit filter with persistent working state), and `tokenize` / `detokenize` to replace the built-in tokenizer entirely. Run `mi-train-llm wiki` for the full contract plus copy-paste patterns like emotional working vectors and custom tokenizers. Scripts have no IO and no network access.
 
-A tiny sample dataset is included at `data/sample.txt` for a first run:
+## Good to know
 
-```sh
-mi-train-llm train --dataset data/sample.txt --steps 2000
-mi-train-llm chat
-```
-
-Training defaults: 2000 steps, batch 4, context 256, 4 layers x 4 heads x 128 embd. Tune with `--steps --batch --ctx --layers --heads --embd --lr --seed --name --out`. A checkpoint directory contains `model.safetensors`, `config.json`, and `vocab.json`.
-
-The UI remembers your model, system prompt, and sampling settings in `chat-settings.json`. It also has a Knowledge panel with a feed box and an Erase last button, so you can teach and erase from the UI while chatting.
-
-## Performance
-
-Generation keeps a KV cache, so cost per token stays flat instead of growing with the reply. The sliding context window is rebuilt once per quarter-context instead of per token, keeping long replies about 4x faster. Training uses fused QKV projections, cached causal masks, and a multithreaded CPU backend (candle + gemm). Release builds use thin LTO, a single codegen unit, and symbol stripping. On a 4-layer, 128-embd model, training runs at a few hundred tokens/s on a quad-core CPU and generation is around 2 ms per token in release mode.
+- A checkpoint is a plain folder: `model.safetensors`, `config.json`, `vocab.json`, plus `dataset.txt` and `knowledge.json` once you teach it.
+- The UI remembers your model, system prompt, and sampling settings in `chat-settings.json`.
+- The engine ([candle](https://github.com/huggingface/candle), Hugging Face's Rust ML stack) is a small char-level transformer. Training computes on the CPU; the UI renders on the GPU.
+- Generation keeps a KV cache and rebuilds its sliding window once per quarter-context, so replies stream at roughly 2 ms per token in release mode and long replies stay about 4x faster than a naive loop. Training runs at a few hundred tokens/s on a quad-core CPU.
 
 ## Requirements
 
@@ -69,7 +71,7 @@ Generation keeps a KV cache, so cost per token stays flat instead of growing wit
 | RAM | 8 GB |
 | Runtime | None. Single self-contained exe |
 
-The UI renders through wgpu (DirectX 12 / Vulkan) on the high-performance GPU and falls back to OpenGL if wgpu setup fails. Training runs on the CPU, so no specific GPU brand is required to train.
+The UI renders through wgpu (DirectX 12 / Vulkan) and falls back to OpenGL if that fails. Training runs on the CPU, so no specific GPU brand is required.
 
 ## Build
 
@@ -79,9 +81,7 @@ Requires Rust 1.85+ (`rustup`).
 cargo build --release
 ```
 
-The executable lands at `target/release/mi-train-llm.exe` on Windows (`target/release/mi-train-llm` elsewhere). Release builds use thin LTO, a single codegen unit, and symbol stripping.
-
-Tagged commits (`v*`) trigger a GitHub Actions workflow that builds the Windows exe and attaches it to a GitHub Release.
+The exe lands at `target/release/mi-train-llm.exe` on Windows (`target/release/mi-train-llm` elsewhere). Tagged commits (`v*`) trigger a GitHub Actions workflow that builds the Windows exe and attaches it to a GitHub Release.
 
 ## Project layout
 
