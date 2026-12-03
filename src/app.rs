@@ -62,11 +62,14 @@ pub struct ChatApp {
     session: Option<Arc<Mutex<ChatSession>>>,
     transcript: Vec<Message>,
     input: String,
-    rx: Option<Receiver<char>>,
+    rx: Option<Receiver<String>>,
     stop: Arc<AtomicBool>,
     status: String,
     gpu_label: String,
     generating: bool,
+    feed_draft: String,
+    teaching: bool,
+    teach_rx: Option<Receiver<String>>,
 }
 
 const ACCENT: Color32 = Color32::from_rgb(0x4f, 0x9c, 0xff);
@@ -95,6 +98,9 @@ impl ChatApp {
             status: String::new(),
             gpu_label,
             generating: false,
+            feed_draft: String::new(),
+            teaching: false,
+            teach_rx: None,
         };
         app.refresh_runs();
         if let Some(model) = app.settings.model.clone() {
@@ -169,8 +175,8 @@ impl ChatApp {
         let stop_flag = Arc::clone(&stop);
         std::thread::spawn(move || {
             let mut session = session.lock().unwrap_or_else(|e| e.into_inner());
-            let _ = session.send(&msg, &opts, |c| {
-                let _ = tx.send(c);
+            let _ = session.send(&msg, &opts, |chunk| {
+                let _ = tx.send(chunk.to_string());
                 !stop_flag.load(Ordering::Relaxed)
             });
         });
@@ -186,9 +192,9 @@ impl ChatApp {
         let mut done = false;
         loop {
             match rx.try_recv() {
-                Ok(c) => {
+                Ok(chunk) => {
                     if let Some(last) = self.transcript.last_mut() {
-                        last.text.push(c);
+                        last.text.push_str(&chunk);
                     }
                 }
                 Err(TryRecvError::Empty) => break,
@@ -204,6 +210,73 @@ impl ChatApp {
             self.rx = Some(rx);
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
         }
+    }
+
+    fn poll_teaching(&mut self, ctx: &egui::Context) {
+        let Some(rx) = self.teach_rx.take() else {
+            return;
+        };
+        let mut done = false;
+        loop {
+            match rx.try_recv() {
+                Ok(msg) => self.status = msg,
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    done = true;
+                    break;
+                }
+            }
+        }
+        if done {
+            self.teaching = false;
+            self.refresh_runs();
+        } else {
+            self.teach_rx = Some(rx);
+            ctx.request_repaint_after(std::time::Duration::from_millis(120));
+        }
+    }
+
+    fn start_teach(&mut self) {
+        if self.teaching || self.session.is_none() {
+            return;
+        }
+        let text = self.feed_draft.trim().to_string();
+        if text.is_empty() {
+            self.status = "type some knowledge to feed first".into();
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let session = self.session.clone().expect("checked above");
+        let seed = self.settings.seed;
+        std::thread::spawn(move || {
+            let mut session = session.lock().unwrap_or_else(|e| e.into_inner());
+            let result = session
+                .gen
+                .teach(&text, 100, 0.003, seed, |step, total, _| {
+                    let _ = tx.send(format!("teaching {step}/{total}"));
+                    true
+                });
+            let _ = tx.send(match result {
+                Ok(()) => "knowledge fed into weights (100 steps)".to_string(),
+                Err(e) => format!("teach failed: {e}"),
+            });
+        });
+        self.teach_rx = Some(rx);
+        self.teaching = true;
+        self.feed_draft.clear();
+        self.status = "teaching...".into();
+    }
+
+    fn start_forget(&mut self) {
+        if self.teaching || self.session.is_none() {
+            return;
+        }
+        let session = self.session.clone().expect("checked above");
+        std::thread::spawn(move || {
+            let mut session = session.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = session.gen.forget();
+        });
+        self.status = "last knowledge removed".into();
     }
 
     fn settings_panel(&mut self, ctx: &egui::Context) {
@@ -269,6 +342,37 @@ impl ChatApp {
                     }
                     let _ = self.settings.save();
                 }
+
+                ui.add_space(12.0);
+                ui.separator();
+                ui.add_space(6.0);
+                ui.heading("Knowledge");
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(
+                        "fed text is trained into the weights, not pasted into prompts. Erase restores a snapshot.",
+                    )
+                    .weak()
+                    .small(),
+                );
+                egui::TextEdit::multiline(&mut self.feed_draft)
+                    .hint_text("facts to feed into the model...")
+                    .desired_rows(3)
+                    .desired_width(ui.available_width())
+                    .show(ui);
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(!self.teaching && !self.feed_draft.trim().is_empty(), egui::Button::new("Feed"))
+                        .clicked()
+                    {
+                        self.start_teach();
+                    }
+                    if ui.add_enabled(!self.teaching, egui::Button::new("Erase last")).clicked() {
+                        self.start_forget();
+                    }
+                    if self.teaching {
+                        ui.spinner();
+                    }
+                });
 
                 ui.add_space(12.0);
                 ui.separator();
@@ -353,7 +457,9 @@ impl ChatApp {
                         if enter {
                             resp.request_focus();
                         }
-                        if self.generating {
+                        if self.teaching {
+                            ui.label(egui::RichText::new("teaching...").weak());
+                        } else if self.generating {
                             if ui.button("Stop").clicked() {
                                 self.stop.store(true, Ordering::Relaxed);
                             }
@@ -455,6 +561,7 @@ pub fn run() -> Result<(), String> {
 impl eframe::App for ChatApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_generation(ctx);
+        self.poll_teaching(ctx);
 
         self.top_bar(ctx);
         self.settings_panel(ctx);

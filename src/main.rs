@@ -4,6 +4,8 @@ mod console;
 mod data;
 mod gen;
 mod model;
+mod plugin;
+mod teach;
 mod train;
 
 use clap::{Parser, Subcommand};
@@ -27,6 +29,12 @@ enum Command {
     Train(train::TrainArgs),
     /// Chat with a trained model in the console
     Chat(chat::ChatArgs),
+    /// Feed knowledge into a trained model (quick fine-tune, snapshot kept)
+    Teach(teach::TeachArgs),
+    /// Remove fed knowledge, restoring weights from snapshots
+    Forget(teach::ForgetArgs),
+    /// Print the agent wiki: how to code plugins and feed knowledge
+    Wiki,
 }
 
 fn main() {
@@ -54,6 +62,24 @@ fn main() {
                 1
             }
         },
+        Some(Command::Teach(args)) => match teach::run_teach(args) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("error: {e}");
+                1
+            }
+        },
+        Some(Command::Forget(args)) => match teach::run_forget(args) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("error: {e}");
+                1
+            }
+        },
+        Some(Command::Wiki) => {
+            println!("{}", include_str!("../docs/WIKI.md"));
+            0
+        }
     };
     std::process::exit(code);
 }

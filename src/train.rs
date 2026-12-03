@@ -79,6 +79,7 @@ pub fn train_run(args: &TrainArgs) -> Result<(), String> {
 
     let run_dir = PathBuf::from(&args.out).join(args.run_name());
     std::fs::create_dir_all(&run_dir).map_err(|e| format!("{}: {e}", run_dir.display()))?;
+    std::fs::write(run_dir.join("dataset.txt"), &text).map_err(|e| e.to_string())?;
 
     let device = Device::Cpu;
     let cfg = ModelConfig {
